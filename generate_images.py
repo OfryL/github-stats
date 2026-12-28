@@ -318,6 +318,11 @@ async def main(argv: Optional[List[str]] = None) -> None:
         s = Stats(user, access_token, session, exclude_repos=exclude_repos,
                   exclude_langs=exclude_langs,
                   ignore_forked_repos=ignore_forked_repos)
+        # Count contributions for the token's owner, not whoever triggered
+        # the workflow run
+        login = await s.queries.check_access()
+        s.username = s.queries.username = login
+        print(f"Generating statistics for {login}")
         await generate_all(s, args.output or "generated")
 
 if __name__ == "__main__":

@@ -13,6 +13,30 @@ import requests
 # Main Classes
 ###############################################################################
 
+class GitHubAPIError(Exception):
+    """
+    The GitHub API rejected a request, e.g. because the access token is
+    invalid, expired, or missing required scopes
+    """
+
+
+def check_graphql_result(result: Dict) -> Dict:
+    """
+    Raise instead of silently treating an error response as empty data, which
+    would otherwise overwrite the images with zeros
+    :param result: decoded GraphQL JSON output
+    :return: the same result, if it contains data
+    """
+    if not isinstance(result, dict):
+        raise GitHubAPIError(f"Unexpected GraphQL response: {result!r}")
+    if result.get("data") is None:
+        detail = result.get("message") or result.get("errors") or result
+        raise GitHubAPIError(f"GitHub GraphQL API returned an error: {detail}")
+    if result.get("errors"):
+        print(f"GitHub GraphQL API returned partial errors: {result['errors']}")
+    return result
+
+
 class Queries(object):
     """
     Class with functions to query the GitHub GraphQL (v4) API and the REST (v3)
@@ -41,9 +65,7 @@ class Queries(object):
                 r = await self.session.post("https://api.github.com/graphql",
                                             headers=headers,
                                             json={"query": generated_query})
-            result = await r.json()
-            if result is not None:
-                return result
+            result = await r.json(content_type=None)
         except Exception:
             print("aiohttp failed for GraphQL query")
             # Fall back on non-async requests
@@ -52,9 +74,22 @@ class Queries(object):
                                   headers=headers,
                                   json={"query": generated_query})
                 result = r.json()
-                if result is not None:
-                    return result
-        return dict()
+        return check_graphql_result(result)
+
+    async def check_access(self) -> str:
+        """
+        Verify the access token works before generating anything
+        :return: login of the user the token belongs to
+        """
+        try:
+            result = await self.query("query { viewer { login } }")
+        except GitHubAPIError as e:
+            raise GitHubAPIError(
+                f"{e}\nThe ACCESS_TOKEN secret was rejected. It has probably "
+                "expired or been revoked: create a new personal access token "
+                "(scopes: read:user and repo) and save it as the ACCESS_TOKEN "
+                "repository secret.") from None
+        return result["data"]["viewer"]["login"]
 
     async def query_rest(self, path: str, params: Optional[Dict] = None) -> Dict:
         """

@@ -185,3 +185,67 @@ def test_concurrent_callers_share_one_overview_query():
 
     stars, forks, _, name = asyncio.run(run())
     assert (stars, forks, name) == (4, 1, "Octo Cat")
+
+
+# API errors ###################################################################
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = payload
+
+    async def json(self, content_type=None):
+        return self.payload
+
+
+class FakeSession:
+    def __init__(self, payload):
+        self.payload = payload
+
+    async def post(self, url, headers=None, json=None):
+        return FakeResponse(self.payload)
+
+
+def real_queries(payload):
+    from github_stats import Queries
+    return Queries("octocat", "token", FakeSession(payload))
+
+
+def test_bad_credentials_raise_instead_of_returning_empty_data():
+    import pytest
+    from github_stats import GitHubAPIError
+    q = real_queries({"message": "Bad credentials", "status": "401"})
+    with pytest.raises(GitHubAPIError, match="Bad credentials"):
+        asyncio.run(q.query("query { viewer { login } }"))
+    with pytest.raises(GitHubAPIError, match="ACCESS_TOKEN"):
+        asyncio.run(q.check_access())
+
+
+def test_check_access_returns_login():
+    q = real_queries({"data": {"viewer": {"login": "OctoCat"}}})
+    assert asyncio.run(q.check_access()) == "OctoCat"
+
+
+def test_generation_aborts_before_writing_when_token_is_rejected(
+        tmp_path, monkeypatch):
+    import aiohttp
+    import pytest
+    from github_stats import GitHubAPIError
+
+    monkeypatch.setenv("ACCESS_TOKEN", "expired")
+    monkeypatch.setattr(aiohttp, "ClientSession",
+                        lambda: _AsyncNullContext(FakeSession(
+                            {"message": "Bad credentials"})))
+    with pytest.raises(GitHubAPIError):
+        asyncio.run(generate_images.main(["--output", str(tmp_path)]))
+    assert list(tmp_path.iterdir()) == []
+
+
+class _AsyncNullContext:
+    def __init__(self, value):
+        self.value = value
+
+    async def __aenter__(self):
+        return self.value
+
+    async def __aexit__(self, *exc):
+        return False
